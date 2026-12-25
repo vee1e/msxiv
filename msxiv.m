@@ -697,10 +697,11 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
         ev.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         ev.wantsLayer = YES;
         CALayer *ring = [CALayer layer];
-        ring.cornerRadius = 18; ring.cornerCurve = kCACornerCurveContinuous;
-        ring.borderWidth = 1.5;
-        ring.borderColor = [NSColor colorWithCalibratedWhite:1 alpha:0.14].CGColor;
-        ring.backgroundColor = [NSColor colorWithCalibratedWhite:0 alpha:0.16].CGColor;
+        ring.cornerRadius = 14; ring.cornerCurve = kCACornerCurveContinuous;
+        ring.borderWidth = 2.0;
+        ring.borderColor = [NSColor colorWithRed:0xfa/255.0 green:0xbd/255.0 blue:0x2f/255.0 alpha:0.85].CGColor;
+        ring.backgroundColor = [NSColor colorWithRed:0xfa/255.0 green:0xbd/255.0 blue:0x2f/255.0 alpha:0.06].CGColor;
+        ring.hidden = YES;
         [ev.layer addSublayer:ring];
         _dropRing = ring;
 
@@ -739,13 +740,14 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
         NSButton *openBtn = [NSButton buttonWithTitle:@"Open Files or Folder…" target:self action:@selector(openPanel:)];
         openBtn.bezelStyle = NSBezelStyleRounded;
         openBtn.controlSize = NSControlSizeLarge;
-        openBtn.keyEquivalent = @"o";
+        openBtn.focusRingType = NSFocusRingTypeNone;
         [btns addArrangedSubview:openBtn];
         NSString *pics = [NSHomeDirectory() stringByAppendingPathComponent:@"Pictures"];
         if ([[NSFileManager defaultManager] fileExistsAtPath:pics]) {
             NSButton *picBtn = [NSButton buttonWithTitle:@"Pictures" target:self action:@selector(openPictures:)];
             picBtn.bezelStyle = NSBezelStyleRounded;
             picBtn.controlSize = NSControlSizeLarge;
+            picBtn.focusRingType = NSFocusRingTypeNone;
             [btns addArrangedSubview:picBtn];
         }
         [stack setCustomSpacing:22 afterView:sub];
@@ -794,8 +796,10 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
     (void)sender;
     if (_dropRing) {
-        _dropRing.borderColor = [NSColor colorWithRed:0xfa/255.0 green:0xbd/255.0 blue:0x2f/255.0 alpha:0.85].CGColor;
-        _dropRing.backgroundColor = [NSColor colorWithRed:0xfa/255.0 green:0xbd/255.0 blue:0x2f/255.0 alpha:0.06].CGColor;
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        _dropRing.frame = CGRectInset(self.bounds, 16, 16);
+        _dropRing.hidden = NO;
+        [CATransaction commit];
     }
     return NSDragOperationCopy;
 }
@@ -803,8 +807,9 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
 - (void)draggingExited:(id<NSDraggingInfo>)sender {
     (void)sender;
     if (_dropRing) {
-        _dropRing.borderColor = [NSColor colorWithCalibratedWhite:1 alpha:0.14].CGColor;
-        _dropRing.backgroundColor = [NSColor colorWithCalibratedWhite:0 alpha:0.16].CGColor;
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        _dropRing.hidden = YES;
+        [CATransaction commit];
     }
 }
 
