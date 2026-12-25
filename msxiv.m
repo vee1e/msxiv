@@ -1056,7 +1056,12 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
 }
 
 - (void)quit {
-    if (g_opt.out_marked) { for (size_t i = 0; i < g_list.count; i++) if (g_list.marked[i]) puts(g_list.paths[i]); fflush(stdout); }
+    static BOOL printed = NO;
+    if (g_opt.out_marked && !printed) {
+        printed = YES;
+        for (size_t i = 0; i < g_list.count; i++) if (g_list.marked[i]) puts(g_list.paths[i]);
+        fflush(stdout);
+    }
     [NSApp terminate:nil];
 }
 
