@@ -17,6 +17,17 @@ macOS Preview takes too long to move through folders, ignores sibling images whe
 - **Built for large folders.** Jump into a smooth thumbnail grid with `Return`, mark images with `m`, and print marked paths on quit with `-o` for shell pipelines.
 - **Keyboard and trackpad native.** Full Vim keybindings for browsing, panning, zooming, rotating, flipping, and inverting colors, plus native pinch-to-zoom, two-finger scroll, and click-drag pan.
 
+## Benchmarks
+
+Measured on Apple Silicon macOS (median of 3 cold launches, wall-clock time until the app window appears on screen, plus resident memory right after launch):
+
+| Workload | `msxiv` | Quick Look (`qlmanage -p`) | macOS Preview | vs Preview |
+| --- | --- | --- | --- | --- |
+| 1600x1066 JPEG | **121 ms** (112 MB) | 287 ms (118 MB) | 603 ms (130 MB) | **5.0x faster** |
+| 36 MP HEIC (`Sonoma.heic`, 6016x6016) | **297 ms** (260 MB) | 550 ms (355 MB) | 865 ms (307 MB) | **2.9x faster** |
+| Folder of 681 images | **137 ms** (88 MB) | N/A | 695 ms for 50 JPEGs (cannot open folders directly) | **5.1x faster** |
+| On-disk size | **144 KB** (336 KB `.app`) | System service | 7.6 MB `.app` | **23x smaller** |
+
 ## Install
 
 Requires macOS 14+ and Xcode Command Line Tools (`clang`).
@@ -84,14 +95,3 @@ msxiv -H -o ~/Pictures    # include hidden files and print marked paths on quit
 ## Supported formats
 
 `.jpg`, `.jpeg`, `.png`, `.gif`, `.webp`, `.heic`, `.heif`, `.avif`, `.jxl`, `.tif`, `.tiff`, `.bmp`, `.ico`, `.svg`, `.nef`, `.ppm`, `.ff`
-
-## Benchmarks
-
-Measured on Apple Silicon macOS (median of 3 cold launches, wall-clock time until the app window appears on screen, plus resident memory right after launch):
-
-| Workload | `msxiv` | Quick Look (`qlmanage -p`) | macOS Preview | vs Preview |
-| --- | --- | --- | --- | --- |
-| 1600x1066 JPEG | **121 ms** (112 MB) | 287 ms (118 MB) | 603 ms (130 MB) | **5.0x faster** |
-| 36 MP HEIC (`Sonoma.heic`, 6016x6016) | **297 ms** (260 MB) | 550 ms (355 MB) | 865 ms (307 MB) | **2.9x faster** |
-| Folder of 681 images | **137 ms** (88 MB) | N/A | 695 ms for 50 JPEGs (cannot open folders directly) | **5.1x faster** |
-| On-disk size | **144 KB** (336 KB `.app`) | System service | 7.6 MB `.app` | **23x smaller** |
