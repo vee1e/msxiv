@@ -361,6 +361,8 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
     CGFloat _lastBarW;
     CIFilter *_invFilter;
     uint64_t _gen, _openGen;
+    NSView *_emptyView;
+    CALayer *_dropRing;
     CALayer *_selLayer;
     CADisplayLink *_link;
     CFTimeInterval _start;
@@ -381,6 +383,7 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
 @property (nonatomic, strong) NSTextField *leftBar, *rightBar;
 @property (nonatomic, strong) NSView *barBg;
 - (void)showIndex:(size_t)i;
+- (void)showEmpty;
 - (void)mergeList:(FileList)nl target:(NSString *)tname;
 - (void)openPaths:(NSArray<NSString *> *)paths;
 - (void)quit;
@@ -427,6 +430,7 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
     _cache = [NSCache new]; _cache.countLimit = 16; _cache.totalCostLimit = 512 * 1024 * 1024;
     _tcache = [NSCache new]; _tcache.countLimit = 512; _tcache.totalCostLimit = 128 * 1024 * 1024;
     _aa = YES; _ambient = YES; _zoom = 1.f; _bar = !g_opt.nobar; _thumb = g_opt.thumb != 0;
+    [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     return self;
 }
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -687,7 +691,151 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
     [self drawGrid:reset];
 }
 
+- (void)showEmpty {
+    if (!_emptyView) {
+        NSView *ev = [[NSView alloc] initWithFrame:self.bounds];
+        ev.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        ev.wantsLayer = YES;
+        CALayer *ring = [CALayer layer];
+        ring.cornerRadius = 18; ring.cornerCurve = kCACornerCurveContinuous;
+        ring.borderWidth = 1.5;
+        ring.borderColor = [NSColor colorWithCalibratedWhite:1 alpha:0.14].CGColor;
+        ring.backgroundColor = [NSColor colorWithCalibratedWhite:0 alpha:0.16].CGColor;
+        [ev.layer addSublayer:ring];
+        _dropRing = ring;
+
+        NSStackView *stack = [NSStackView new];
+        stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+        stack.alignment = NSLayoutAttributeCenterX;
+        stack.spacing = 12;
+        stack.translatesAutoresizingMaskIntoConstraints = NO;
+
+        NSImage *ic = nil;
+        NSString *icPath = [NSHomeDirectory() stringByAppendingPathComponent:@"Applications/msxiv.app/Contents/Resources/AppIcon.icns"];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:icPath]) ic = [[NSImage alloc] initWithContentsOfFile:icPath];
+        if (!ic) ic = NSApp.applicationIconImage;
+        if (ic) {
+            NSImageView *iv = [NSImageView imageViewWithImage:ic];
+            iv.imageScaling = NSImageScaleProportionallyUpOrDown;
+            iv.translatesAutoresizingMaskIntoConstraints = NO;
+            [iv.widthAnchor constraintEqualToConstant:104].active = YES;
+            [iv.heightAnchor constraintEqualToConstant:104].active = YES;
+            [stack addArrangedSubview:iv];
+        }
+
+        NSTextField *title = [NSTextField labelWithString:@"msxiv"];
+        title.font = [NSFont systemFontOfSize:26 weight:NSFontWeightSemibold];
+        title.textColor = [NSColor colorWithCalibratedWhite:1 alpha:0.94];
+        [stack addArrangedSubview:title];
+
+        NSTextField *sub = [NSTextField labelWithString:@"Drop images or a folder here"];
+        sub.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightRegular];
+        sub.textColor = [NSColor colorWithCalibratedWhite:1 alpha:0.58];
+        [stack addArrangedSubview:sub];
+
+        NSStackView *btns = [NSStackView new];
+        btns.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+        btns.spacing = 10;
+        NSButton *openBtn = [NSButton buttonWithTitle:@"Open Files or Folder…" target:self action:@selector(openPanel:)];
+        openBtn.bezelStyle = NSBezelStyleRounded;
+        openBtn.controlSize = NSControlSizeLarge;
+        openBtn.keyEquivalent = @"o";
+        [btns addArrangedSubview:openBtn];
+        NSString *pics = [NSHomeDirectory() stringByAppendingPathComponent:@"Pictures"];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:pics]) {
+            NSButton *picBtn = [NSButton buttonWithTitle:@"Pictures" target:self action:@selector(openPictures:)];
+            picBtn.bezelStyle = NSBezelStyleRounded;
+            picBtn.controlSize = NSControlSizeLarge;
+            [btns addArrangedSubview:picBtn];
+        }
+        [stack setCustomSpacing:22 afterView:sub];
+        [stack addArrangedSubview:btns];
+
+        NSTextField *hints = [NSTextField labelWithString:@"o open   •   n / p browse   •   Return grid   •   / search   •   m mark   •   q quit"];
+        hints.font = [NSFont monospacedSystemFontOfSize:11.5 weight:NSFontWeightRegular];
+        hints.textColor = [NSColor colorWithCalibratedWhite:1 alpha:0.42];
+        [stack setCustomSpacing:26 afterView:btns];
+        [stack addArrangedSubview:hints];
+
+        [ev addSubview:stack];
+        [NSLayoutConstraint activateConstraints:@[
+            [stack.centerXAnchor constraintEqualToAnchor:ev.centerXAnchor],
+            [stack.centerYAnchor constraintEqualToAnchor:ev.centerYAnchor constant:8]
+        ]];
+        [self addSubview:ev];
+        _emptyView = ev;
+    }
+    _emptyView.hidden = NO;
+    _bgLayer.hidden = _auraLayer.hidden = _imgLayer.hidden = _gridLayer.hidden = _markBadge.hidden = YES;
+    _barBg.hidden = YES;
+    NSRect b = self.superview ? self.superview.bounds : self.bounds;
+    if (self.superview) self.frame = b;
+    _dropRing.frame = CGRectInset(self.bounds, 28, 28);
+    self.window.title = @"msxiv";
+}
+
+- (void)openPanel:(id)sender {
+    (void)sender;
+    NSOpenPanel *p = [NSOpenPanel openPanel];
+    p.canChooseFiles = YES; p.canChooseDirectories = YES; p.allowsMultipleSelection = YES;
+    [p beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r) {
+        if (r != NSModalResponseOK || !p.URLs.count) return;
+        NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithCapacity:p.URLs.count];
+        for (NSURL *u in p.URLs) if (u.isFileURL) [paths addObject:u.path];
+        if (paths.count) [self openPaths:paths];
+    }];
+}
+
+- (void)openPictures:(id)sender {
+    (void)sender;
+    [self openPaths:@[[NSHomeDirectory() stringByAppendingPathComponent:@"Pictures"]]];
+}
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    if (_dropRing) {
+        _dropRing.borderColor = [NSColor colorWithRed:0xfa/255.0 green:0xbd/255.0 blue:0x2f/255.0 alpha:0.85].CGColor;
+        _dropRing.backgroundColor = [NSColor colorWithRed:0xfa/255.0 green:0xbd/255.0 blue:0x2f/255.0 alpha:0.06].CGColor;
+    }
+    return NSDragOperationCopy;
+}
+
+- (void)draggingExited:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    if (_dropRing) {
+        _dropRing.borderColor = [NSColor colorWithCalibratedWhite:1 alpha:0.14].CGColor;
+        _dropRing.backgroundColor = [NSColor colorWithCalibratedWhite:0 alpha:0.16].CGColor;
+    }
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    [self draggingExited:sender];
+    NSArray<NSURL *> *urls = [sender.draggingPasteboard readObjectsForClasses:@[[NSURL class]]
+                                                                      options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+    NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithCapacity:urls.count];
+    for (NSURL *u in urls) if (u.isFileURL) [paths addObject:u.path];
+    if (!paths.count) return NO;
+    [self openPaths:paths];
+    return YES;
+}
+
 - (void)layoutContent {
+    if (!g_list.count) {
+        if (_dropRing) {
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            _dropRing.frame = CGRectInset(self.bounds, 28, 28);
+            [CATransaction commit];
+        }
+        return;
+    }
+    if (_emptyView && !_emptyView.hidden) {
+        _emptyView.hidden = YES;
+        _barBg.hidden = !_bar;
+        if (self.superview) {
+            NSRect b = self.superview.bounds;
+            self.frame = _bar ? NSMakeRect(0, BAR_H, b.size.width, b.size.height - BAR_H) : b;
+        }
+    }
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     _bgLayer.frame = self.bounds;
     _bgLayer.hidden = _thumb || !_ambient || !_cur || !_cur->bg;
@@ -867,7 +1015,7 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
         g_list.paths = malloc(paths.count * sizeof(char *)); g_list.marked = calloc(paths.count, 1);
         for (NSString *s in paths) { struct stat st; if (stat(s.UTF8String, &st) == 0 && S_ISREG(st.st_mode)) g_list.paths[g_list.count++] = strdup(s.UTF8String); }
     }
-    if (!g_list.count) { list_free(&g_list); return; }
+    if (!g_list.count) { list_free(&g_list); [self showEmpty]; return; }
     [self showIndex:0];
     [self.window makeKeyAndOrderFront:nil]; [self.window makeFirstResponder:self]; [NSApp activateIgnoringOtherApps:YES];
     uint64_t og = _openGen;
@@ -911,6 +1059,12 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
     NSEventModifierFlags m = e.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
     unichar ch = e.charactersIgnoringModifiers.length ? [e.charactersIgnoringModifiers characterAtIndex:0] : 0;
     if ((m & NSEventModifierFlagCommand) && (ch == 'q' || ch == 'w')) { [self quit]; return; }
+    if ((m & NSEventModifierFlagCommand) && ch == 'o') { [self openPanel:nil]; return; }
+    if (!g_list.count) {
+        if (ch == 'q' || e.keyCode == 53) [self quit];
+        else if (ch == 'o' || e.keyCode == 36 || e.keyCode == 76) [self openPanel:nil];
+        return;
+    }
     if (_searching) {
         if (e.keyCode == 53) { [self endSearch:YES]; return; }
         if (e.keyCode == 36 || e.keyCode == 76) { [self endSearch:NO]; return; }
@@ -966,6 +1120,7 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
         case 126: if (_thumb) [self moveRow:-1]; else { _panY -= py; [self layoutContent]; } return;
     }
     switch (ch) {
+        case 'o': [self openPanel:nil]; break;
         case 'q': [self quit]; break;
         case 'n': case ' ': [self step:(m & NSEventModifierFlagOption) ? -1 : +1]; break;
         case 'p': [self step:-1]; break; case ']': [self step:+10]; break; case '[': [self step:-10]; break;
@@ -1081,6 +1236,15 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
 @property (nonatomic, weak) Viewer *viewer;
 @end
 @implementation AppDel
+- (void)applicationDidFinishLaunching:(NSNotification *)n {
+    (void)n;
+    if (!g_list.count) {
+        [self.viewer showEmpty];
+        [self.viewer.window makeKeyAndOrderFront:nil];
+        [self.viewer.window makeFirstResponder:self.viewer];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+}
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
     (void)app;
     NSMutableArray<NSString *> *ps = [NSMutableArray arrayWithCapacity:urls.count];
@@ -1104,11 +1268,10 @@ int main(int argc, const char *argv[]) {
             else if (!strcmp(a, "-n") && i + 1 < argc) g_opt.idx = atoi(argv[++i]);
             else in[nin++] = a;
         }
-        BOOL launchedByFinder = (nin == 0 && !g_opt.bench && !isatty(STDIN_FILENO));
         NSString *bgDir = nil, *bgTarget = nil;
-        if (!launchedByFinder) {
-            if (nin <= 1) {
-                const char *p = nin ? in[0] : ".";
+        if (nin > 0) {
+            if (nin == 1) {
+                const char *p = in[0];
                 struct stat st;
                 if (stat(p, &st) != 0) { fprintf(stderr, "msxiv: cannot open '%s'\n", p); return 1; }
                 if (S_ISDIR(st.st_mode)) g_list = scan_dir(p, g_opt.hidden);
@@ -1123,7 +1286,8 @@ int main(int argc, const char *argv[]) {
             }
         }
         free(in);
-        if (!launchedByFinder && !g_list.count) { fprintf(stderr, "msxiv: no images\n"); return 1; }
+        if (nin > 0 && !g_list.count) { fprintf(stderr, "msxiv: no images\n"); return 1; }
+        if (g_opt.bench && !g_list.count) { fprintf(stderr, "msxiv: --bench requires a path\n"); return 1; }
 
         if (g_opt.bench) {
             Img *im = decode_img(g_list.paths[0], NO, NO);
