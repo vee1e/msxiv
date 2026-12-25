@@ -61,7 +61,8 @@ msxiv -H -o ~/Pictures    # include hidden files and print marked paths on quit
 | `\|` / `_` | Flip horizontal / vertical |
 | `i` | Invert colors |
 | `a` | Toggle antialiasing (smooth / sharp pixels) |
-| `m` | Mark / unmark current image |
+| `m` | Mark / unmark current image and move to next |
+| `o` / `Cmd+O` | Open files or folder |
 | `f` | Toggle fullscreen |
 | `b` | Toggle bottom status bar |
 | `B` | Toggle photo-tinted glass vs desktop glass |
@@ -77,7 +78,20 @@ msxiv -H -o ~/Pictures    # include hidden files and print marked paths on quit
 | `-H` | Include hidden dotfiles |
 | `-o` | Print marked image paths to stdout on quit |
 | `-n <num>` | Start at 1-based index `<num>` |
+| `-h` / `--help` | Show usage |
+| `-v` / `--version` | Show version |
 
 ## Supported formats
 
 `.jpg`, `.jpeg`, `.png`, `.gif`, `.webp`, `.heic`, `.heif`, `.avif`, `.jxl`, `.tif`, `.tiff`, `.bmp`, `.ico`, `.svg`, `.nef`, `.ppm`, `.ff`
+
+## Benchmarks
+
+Measured on Apple Silicon macOS (median of 3 cold launches, wall-clock time until the app window appears on screen, plus resident memory right after launch):
+
+| Workload | `msxiv` | Quick Look (`qlmanage -p`) | macOS Preview | vs Preview |
+| --- | --- | --- | --- | --- |
+| 1600x1066 JPEG | **121 ms** (112 MB) | 287 ms (118 MB) | 603 ms (130 MB) | **5.0x faster** |
+| 36 MP HEIC (`Sonoma.heic`, 6016x6016) | **297 ms** (260 MB) | 550 ms (355 MB) | 865 ms (307 MB) | **2.9x faster** |
+| Folder of 681 images | **137 ms** (88 MB) | N/A | 695 ms for 50 JPEGs (cannot open folders directly) | **5.1x faster** |
+| On-disk size | **144 KB** (336 KB `.app`) | System service | 7.6 MB `.app` | **23x smaller** |
