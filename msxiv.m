@@ -280,25 +280,6 @@ static CGImageRef alpha_texture(const float *a, int n, CGColorSpaceRef cs) {
     return image;
 }
 
-static id dither(void) {
-    static id image;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-        CGContextRef ctx = CGBitmapContextCreate(NULL, 256, 256, 8, 1024, cs, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
-        CGColorSpaceRelease(cs);
-        if (!ctx) return;
-        uint32_t *p = CGBitmapContextGetData(ctx), seed = 17;
-        for (int i = 0; i < 256 * 256; ++i) {
-            seed = seed * 1664525u + 1013904223u;
-            p[i] = (seed >> 30) * 0x01010101u;
-        }
-        image = CFBridgingRelease(CGBitmapContextCreateImage(ctx));
-        CGContextRelease(ctx);
-    });
-    return image;
-}
-
 static void make_ambient(CGImageRef src, CGImageRef *bg, CGImageRef *aura) {
     const int n = SAMPLE;
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -340,7 +321,6 @@ static void make_ambient(CGImageRef src, CGImageRef *bg, CGImageRef *aura) {
     }
     *bg = texture(p, n, cs);
     free(p); CGColorSpaceRelease(cs);
-    dither();
 }
 
 static NSUInteger cg_cost(CGImageRef cg) {
@@ -371,7 +351,7 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
 
 @interface Viewer : NSView {
     CALayer *_bgLayer, *_imgLayer, *_gridLayer;
-    CALayer *_auraLayer, *_grainLayer, *_markBadge;
+    CALayer *_auraLayer, *_markBadge;
     NSOperationQueue *_thumbQueue, *_decQueue;
     NSMutableDictionary<NSNumber *, CALayer *> *_tiles;
     NSMutableDictionary<NSNumber *, NSOperation *> *_tileOps;
@@ -415,7 +395,6 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
     _bgLayer.opacity = .79f;
     [self.layer addSublayer:_bgLayer];
     [self.layer addSublayer:(_auraLayer = [CALayer layer])];
-    [self.layer addSublayer:(_grainLayer = [CALayer layer])];
     [self.layer addSublayer:(_imgLayer = [CALayer layer])];
     [self.layer addSublayer:(_gridLayer = [CALayer layer])];
     _markBadge = [CALayer layer];
@@ -710,8 +689,8 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
 
 - (void)layoutContent {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
-    _bgLayer.frame = _grainLayer.frame = self.bounds;
-    _bgLayer.hidden = _grainLayer.hidden = _thumb || !_ambient || !_cur || !_cur->bg;
+    _bgLayer.frame = self.bounds;
+    _bgLayer.hidden = _thumb || !_ambient || !_cur || !_cur->bg;
     _auraLayer.hidden = !_cur || _bgLayer.hidden || !_cur->aura;
     _imgLayer.hidden = _thumb || !_cur; _gridLayer.hidden = !_thumb;
     _markBadge.hidden = _thumb || !g_list.count || !g_list.marked[_idx];
@@ -723,10 +702,7 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
     if (!_thumb && !_selLayer.hidden) { [self stopMotion]; _selLayer.hidden = YES; }
     if (_thumb) [self layoutThumbs];
     else if (_cur) {
-        if (!_bgLayer.hidden) {
-            _bgLayer.contents = (__bridge id)_cur->bg;
-            _grainLayer.contents = dither();
-        }
+        if (!_bgLayer.hidden) _bgLayer.contents = (__bridge id)_cur->bg;
         float bs = (float)(self.window.backingScaleFactor ?: 2.0), z = [self fitZoom];
         float dw = ((_rot & 1) ? _cur->h : _cur->w) * z / bs;
         float dh = ((_rot & 1) ? _cur->w : _cur->h) * z / bs;
