@@ -1175,6 +1175,7 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
                 _markBadge.position = CGPointMake(self.bounds.size.width - 26, MAX(24, y));
             }
             [CATransaction commit];
+            if (g_list.count > 1) { [self step:+1]; break; }
             if (!_thumb && on) {
                 CABasicAnimation *pop = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
                 pop.fromValue = @0.65; pop.toValue = @1.0; pop.duration = 0.14;
