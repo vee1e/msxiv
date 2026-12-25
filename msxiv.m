@@ -1259,18 +1259,48 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)s { (void)s; return YES; }
 @end
 
+static void usage(FILE *f) {
+    fprintf(f,
+        "Usage: msxiv [options] [file|dir ...]\n"
+        "\n"
+        "Options:\n"
+        "  -t             Start in thumbnail grid mode\n"
+        "  -f             Start in fullscreen\n"
+        "  -b             Hide bottom status bar\n"
+        "  -H             Include hidden dotfiles\n"
+        "  -o             Print marked image paths to stdout on quit\n"
+        "  -n NUM         Start at 1-based image index NUM\n"
+        "  --bench        Benchmark first-frame readiness and exit\n"
+        "  -v, --version  Show version\n"
+        "  -h, --help     Show this help\n");
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         double t0 = now_us();
         const char **in = malloc((size_t)(argc + 1) * sizeof(char *));
         size_t nin = 0;
+        BOOL endOpts = NO;
         for (int i = 1; i < argc; i++) {
             const char *a = argv[i];
-            if (!strncmp(a, "-psn_", 5)) continue;
-            if (!strcmp(a, "-t")) g_opt.thumb = 1; else if (!strcmp(a, "-f")) g_opt.full = 1;
-            else if (!strcmp(a, "-b")) g_opt.nobar = 1; else if (!strcmp(a, "-H")) g_opt.hidden = 1;
-            else if (!strcmp(a, "-o")) g_opt.out_marked = 1; else if (!strcmp(a, "-bench") || !strcmp(a, "--bench")) g_opt.bench = 1;
-            else if (!strcmp(a, "-n") && i + 1 < argc) g_opt.idx = atoi(argv[++i]);
+            if (!endOpts && !strncmp(a, "-psn_", 5)) continue;
+            if (!endOpts && !strcmp(a, "--")) { endOpts = YES; continue; }
+            if (!endOpts && (!strcmp(a, "-h") || !strcmp(a, "--help"))) { usage(stdout); free(in); return 0; }
+            if (!endOpts && (!strcmp(a, "-v") || !strcmp(a, "--version"))) { puts("msxiv 1.0"); free(in); return 0; }
+            if (!endOpts && !strcmp(a, "-t")) g_opt.thumb = 1;
+            else if (!endOpts && !strcmp(a, "-f")) g_opt.full = 1;
+            else if (!endOpts && !strcmp(a, "-b")) g_opt.nobar = 1;
+            else if (!endOpts && !strcmp(a, "-H")) g_opt.hidden = 1;
+            else if (!endOpts && !strcmp(a, "-o")) g_opt.out_marked = 1;
+            else if (!endOpts && (!strcmp(a, "-bench") || !strcmp(a, "--bench"))) g_opt.bench = 1;
+            else if (!endOpts && !strcmp(a, "-n")) {
+                if (i + 1 >= argc) { fprintf(stderr, "msxiv: option '-n' requires an argument\n"); free(in); return 2; }
+                g_opt.idx = atoi(argv[++i]);
+            }
+            else if (!endOpts && a[0] == '-' && a[1] != '\0') {
+                fprintf(stderr, "msxiv: unknown option '%s'\nTry 'msxiv --help' for more information.\n", a);
+                free(in); return 2;
+            }
             else in[nin++] = a;
         }
         NSString *bgDir = nil, *bgTarget = nil;
