@@ -211,7 +211,7 @@ static size_t find_target(const FileList *l, const char *name) {
     return 0;
 }
 
-@interface Img : NSObject { @public CGImageRef cg, bg, aura; int w, h; uint64_t fsize; } @end
+@interface Img : NSObject { @public CGImageRef cg, bg, aura; int w, h; uint64_t fsize; BOOL isFull, upgrading; } @end
 @implementation Img - (void)dealloc { CGImageRelease(cg); CGImageRelease(bg); CGImageRelease(aura); } @end
 
 typedef float Pixel __attribute__((ext_vector_type(4)));
@@ -280,12 +280,19 @@ static CGImageRef alpha_texture(const float *a, int n, CGColorSpaceRef cs) {
     return image;
 }
 
+static CGColorSpaceRef srgb_space(void) {
+    static CGColorSpaceRef cs;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB); });
+    return cs;
+}
+
 static void make_ambient(CGImageRef src, CGImageRef *bg, CGImageRef *aura) {
     const int n = SAMPLE;
-    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGColorSpaceRef cs = srgb_space();
     CGContextRef ctx = CGBitmapContextCreate(NULL, n, n, 8, n * 4, cs, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
-    if (!ctx) { CGColorSpaceRelease(cs); return; }
-    CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
+    if (!ctx) return;
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
     CGContextDrawImage(ctx, CGRectMake(0, 0, n, n), src);
     uint8_t *bytes = CGBitmapContextGetData(ctx);
     Pixel *p = malloc(n * n * sizeof(Pixel));
@@ -320,7 +327,7 @@ static void make_ambient(CGImageRef src, CGImageRef *bg, CGImageRef *aura) {
         p[i] = (Pixel){fmaxf(0, c.r), fmaxf(0, c.g), fmaxf(0, c.b), 1};
     }
     *bg = texture(p, n, cs);
-    free(p); CGColorSpaceRelease(cs);
+    free(p);
 }
 
 static NSUInteger cg_cost(CGImageRef cg) {
@@ -330,17 +337,61 @@ static NSUInteger img_cost(Img *im) {
     return im ? cg_cost(im->cg) + cg_cost(im->bg) + cg_cost(im->aura) + 4096 : 0;
 }
 
-static Img *decode_img(const char *path, BOOL eager, BOOL ambient) {
+static Img *decode_img(const char *path, BOOL eager, BOOL ambient, int maxW, int maxH) {
+    static CFDictionaryRef eagerOpts;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        eagerOpts = (__bridge_retained CFDictionaryRef)@{
+            (id)kCGImageSourceShouldCache: @YES,
+            (id)kCGImageSourceShouldCacheImmediately: @YES
+        };
+    });
     struct stat st;
     if (stat(path, &st) != 0 || !st.st_size) return nil;
     CFURLRef u = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)strlen(path), false);
     CGImageSourceRef s = u ? CGImageSourceCreateWithURL(u, NULL) : NULL;
     if (u) CFRelease(u);
     if (!s) return nil;
-    CGImageRef cg = CGImageSourceCreateImageAtIndex(s, 0, eager ? (__bridge CFDictionaryRef)@{(id)kCGImageSourceShouldCacheImmediately: @YES} : NULL);
+    CGImageRef cg = NULL;
+    int fw = 0, fh = 0;
+    BOOL isFull = YES;
+    if (maxW > 0 && maxH > 0) {
+        CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(s, 0, NULL);
+        if (props) {
+            CFNumberRef nw = CFDictionaryGetValue(props, kCGImagePropertyPixelWidth);
+            CFNumberRef nh = CFDictionaryGetValue(props, kCGImagePropertyPixelHeight);
+            if (nw) CFNumberGetValue(nw, kCFNumberIntType, &fw);
+            if (nh) CFNumberGetValue(nh, kCFNumberIntType, &fh);
+            CFRelease(props);
+        }
+        if (fw > 0 && fh > 0 && (int64_t)fw * fh > 12000000LL) {
+            float sc = fminf(1.f, fminf((float)maxW / (float)fw, (float)maxH / (float)fh));
+            int fitMax = (int)ceilf(fmaxf((float)fw, (float)fh) * sc);
+            if (fitMax < 1024) fitMax = 1024;
+            if (fitMax < MAX(fw, fh)) {
+                NSDictionary *opt = @{
+                    (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+                    (id)kCGImageSourceThumbnailMaxPixelSize: @(fitMax),
+                    (id)kCGImageSourceShouldCache: @YES,
+                    (id)kCGImageSourceShouldCacheImmediately: @YES
+                };
+                cg = CGImageSourceCreateThumbnailAtIndex(s, 0, (__bridge CFDictionaryRef)opt);
+                if (cg) isFull = NO;
+            }
+        }
+    }
+    if (!cg) {
+        cg = CGImageSourceCreateImageAtIndex(s, 0, eager ? eagerOpts : NULL);
+        isFull = YES;
+    }
     CFRelease(s);
     if (!cg) return nil;
-    Img *im = [Img new]; im->cg = cg; im->w = (int)CGImageGetWidth(cg); im->h = (int)CGImageGetHeight(cg); im->fsize = (uint64_t)st.st_size;
+    Img *im = [Img new];
+    im->cg = cg;
+    im->w = isFull ? (int)CGImageGetWidth(cg) : fw;
+    im->h = isFull ? (int)CGImageGetHeight(cg) : fh;
+    im->fsize = (uint64_t)st.st_size;
+    im->isFull = isFull;
     if (eager && ambient) make_ambient(cg, &im->bg, &im->aura);
     return im;
 }
@@ -382,6 +433,7 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
 }
 @property (nonatomic, strong) NSTextField *leftBar, *rightBar;
 @property (nonatomic, strong) NSView *barBg;
+- (void)seedImage:(Img *)im forKey:(NSString *)key;
 - (void)showIndex:(size_t)i;
 - (void)showEmpty;
 - (void)mergeList:(FileList)nl target:(NSString *)tname;
@@ -426,9 +478,9 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
     _inflight = [NSMutableSet new];
     _thumbInflight = [NSMutableSet new];
     _thumbQueue = [NSOperationQueue new]; _thumbQueue.maxConcurrentOperationCount = 4;
-    _decQueue = [NSOperationQueue new]; _decQueue.maxConcurrentOperationCount = 3;
-    _cache = [NSCache new]; _cache.countLimit = 16; _cache.totalCostLimit = 512 * 1024 * 1024;
-    _tcache = [NSCache new]; _tcache.countLimit = 512; _tcache.totalCostLimit = 128 * 1024 * 1024;
+    _decQueue = [NSOperationQueue new]; _decQueue.maxConcurrentOperationCount = 2;
+    _cache = [NSCache new]; _cache.countLimit = 12; _cache.totalCostLimit = 256 * 1024 * 1024;
+    _tcache = [NSCache new]; _tcache.countLimit = 384; _tcache.totalCostLimit = 64 * 1024 * 1024;
     _aa = YES; _ambient = YES; _zoom = 1.f; _bar = !g_opt.nobar; _thumb = g_opt.thumb != 0;
     [self registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     return self;
@@ -441,6 +493,14 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
     [super setFrameSize:s]; [self layoutContent];
 }
 - (int)thumbCols { int c = (int)(self.bounds.size.width / CELL); return c < 1 ? 1 : c; }
+- (CGSize)displayMaxPx {
+    CGFloat bs = self.window.backingScaleFactor ?: 2.0;
+    CGFloat w = ceil(self.bounds.size.width * bs), h = ceil(self.bounds.size.height * bs);
+    return CGSizeMake(w > 1100 ? w : 2200, h > 700 ? h : 1520);
+}
+- (void)seedImage:(Img *)im forKey:(NSString *)key {
+    if (im && key) [_cache setObject:im forKey:key cost:img_cost(im)];
+}
 
 - (float)fitZoom {
     if (!_cur || !_cur->w || !_cur->h) return 1.f;
@@ -525,28 +585,50 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
 }
 
 - (CALayer *)newTile:(size_t)i {
+    static CFDictionaryRef fastOpt, fullOpt;
+    static CGColorRef bgCol, borderCol, dotBgCol, dotBorderCol;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fastOpt = (__bridge_retained CFDictionaryRef)@{
+            (id)kCGImageSourceCreateThumbnailFromImageIfAbsent: @YES,
+            (id)kCGImageSourceThumbnailMaxPixelSize: @(THUMB_SZ * 2),
+            (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+            (id)kCGImageSourceShouldCache: @YES,
+            (id)kCGImageSourceShouldCacheImmediately: @YES
+        };
+        fullOpt = (__bridge_retained CFDictionaryRef)@{
+            (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+            (id)kCGImageSourceThumbnailMaxPixelSize: @(THUMB_SZ * 2),
+            (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+            (id)kCGImageSourceShouldCache: @YES,
+            (id)kCGImageSourceShouldCacheImmediately: @YES
+        };
+        bgCol = CGColorRetain([NSColor colorWithWhite:0 alpha:.24].CGColor);
+        borderCol = CGColorRetain(NSColor.systemOrangeColor.CGColor);
+        dotBgCol = CGColorRetain([NSColor colorWithRed:0xfa/255.0 green:0xbd/255.0 blue:0x2f/255.0 alpha:1].CGColor);
+        dotBorderCol = CGColorRetain([NSColor colorWithCalibratedWhite:0 alpha:0.65].CGColor);
+    });
     CALayer *tile = _tilePool.lastObject;
     if (tile) {
         [_tilePool removeLastObject];
         tile.contents = nil;
     } else {
         tile = [CALayer layer];
-        tile.bounds = _selLayer.bounds; tile.borderColor = NSColor.systemOrangeColor.CGColor;
+        tile.bounds = _selLayer.bounds; tile.borderColor = borderCol;
         tile.contentsGravity = kCAGravityResizeAspect;
-        tile.backgroundColor = [NSColor colorWithWhite:0 alpha:.24].CGColor;
+        tile.backgroundColor = bgCol;
         tile.cornerRadius = 9; tile.cornerCurve = kCACornerCurveContinuous; tile.masksToBounds = YES;
         CALayer *dot = [CALayer layer];
-        dot.name = @"mark";
         dot.frame = CGRectMake(THUMB_SZ - 20, THUMB_SZ - 20, 12, 12);
         dot.cornerRadius = 6;
-        dot.backgroundColor = [NSColor colorWithRed:0xfa/255.0 green:0xbd/255.0 blue:0x2f/255.0 alpha:1].CGColor;
-        dot.borderColor = [NSColor colorWithCalibratedWhite:0 alpha:0.65].CGColor;
+        dot.backgroundColor = dotBgCol;
+        dot.borderColor = dotBorderCol;
         dot.borderWidth = 1.5;
         dot.zPosition = 2;
         [tile addSublayer:dot];
     }
     tile.name = @(i).stringValue;
-    for (CALayer *sub in tile.sublayers) if ([sub.name isEqualToString:@"mark"]) sub.hidden = !g_list.marked[i];
+    tile.sublayers.firstObject.hidden = !g_list.marked[i];
     NSString *key = @(g_list.paths[i]);
     id cached = [_tcache objectForKey:key];
     if (cached && cached != NSNull.null) {
@@ -554,29 +636,21 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
     } else if (!cached && ![_thumbInflight containsObject:key]) {
         [_thumbInflight addObject:key];
         __weak Viewer *ws = self;
-        __weak CALayer *target = tile;
-        NSString *expectedName = tile.name;
         NSCache *cache = _tcache;
         NSBlockOperation *op = [NSBlockOperation new];
         __weak NSBlockOperation *wop = op;
         [op addExecutionBlock:^{
-            if (wop.isCancelled || !target) {
+            if (wop.isCancelled) {
                 dispatch_async(dispatch_get_main_queue(), ^{ Viewer *st = ws; if (st) [st->_thumbInflight removeObject:key]; });
                 return;
             }
             CGImageSourceRef s = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:key], NULL);
             id image = nil;
             if (s) {
-                NSDictionary *fast = @{(id)kCGImageSourceCreateThumbnailFromImageIfAbsent:@YES,
-                    (id)kCGImageSourceThumbnailMaxPixelSize:@(THUMB_SZ*2),
-                    (id)kCGImageSourceCreateThumbnailWithTransform:@YES, (id)kCGImageSourceShouldCacheImmediately:@YES};
-                CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(s, 0, (__bridge CFDictionaryRef)fast);
+                CGImageRef cg = CGImageSourceCreateThumbnailAtIndex(s, 0, fastOpt);
                 if (!cg || (CGImageGetWidth(cg) < THUMB_SZ && CGImageGetHeight(cg) < THUMB_SZ)) {
                     CGImageRelease(cg);
-                    NSDictionary *full = @{(id)kCGImageSourceCreateThumbnailFromImageAlways:@YES,
-                        (id)kCGImageSourceThumbnailMaxPixelSize:@(THUMB_SZ*2),
-                        (id)kCGImageSourceCreateThumbnailWithTransform:@YES, (id)kCGImageSourceShouldCacheImmediately:@YES};
-                    cg = CGImageSourceCreateThumbnailAtIndex(s, 0, (__bridge CFDictionaryRef)full);
+                    cg = CGImageSourceCreateThumbnailAtIndex(s, 0, fullOpt);
                 }
                 CFRelease(s);
                 if (cg) {
@@ -588,12 +662,11 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
             if (!image) [cache setObject:NSNull.null forKey:key cost:64];
             dispatch_async(dispatch_get_main_queue(), ^{
                 Viewer *st = ws;
-                if (st) {
-                    [st->_thumbInflight removeObject:key];
-                    [st->_tileOps removeObjectForKey:@(i)];
-                }
-                CALayer *layer = target;
-                if (!image || !layer.superlayer || ![layer.name isEqualToString:expectedName]) return;
+                if (!st) return;
+                [st->_thumbInflight removeObject:key];
+                [st->_tileOps removeObjectForKey:@(i)];
+                CALayer *layer = st->_tiles[@(i)];
+                if (!image || !layer) return;
                 [CATransaction begin]; [CATransaction setDisableActions:YES];
                 layer.contents = image;
                 [CATransaction commit];
@@ -636,7 +709,7 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
         if (!tile) _tiles[@(i)] = tile = [self newTile:i];
         tile.position = CGPointMake(x0 + (i % cols) * CELL, -((i / cols) + .5) * CELL);
         tile.borderWidth = g_list.marked[i] ? 2 : 0;
-        for (CALayer *sub in tile.sublayers) if ([sub.name isEqualToString:@"mark"]) sub.hidden = !g_list.marked[i];
+        tile.sublayers.firstObject.hidden = !g_list.marked[i];
         tile.opacity = (_searching && _qlen > 0 && i < g_search.count && !g_search.is_match[i]) ? 0.22f : 1.0f;
     }
 }
@@ -875,8 +948,35 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
             _auraLayer.position = pos; _auraLayer.transform = _imgLayer.transform;
         }
         _imgLayer.minificationFilter = _imgLayer.magnificationFilter = _aa ? kCAFilterLinear : kCAFilterNearest;
+        if (!_cur->isFull && !_cur->upgrading && _cur->cg && _idx < g_list.count) {
+            float cw = (float)CGImageGetWidth(_cur->cg), ch = (float)CGImageGetHeight(_cur->cg);
+            if ((float)_cur->w * z > cw * 1.05f || (float)_cur->h * z > ch * 1.05f)
+                [self upgradeFullRes:_cur forKey:@(g_list.paths[_idx])];
+        }
     }
     [CATransaction commit]; [self updateBar];
+}
+
+- (void)upgradeFullRes:(Img *)im forKey:(NSString *)key {
+    if (!im || im->isFull || im->upgrading) return;
+    im->upgrading = YES;
+    __weak Viewer *ws = self;
+    NSBlockOperation *op = [NSBlockOperation blockOperationWithBlock:^{
+        Img *full = decode_img(key.UTF8String, YES, NO, 0, 0);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            im->upgrading = NO;
+            if (!full || !full->cg) return;
+            CGImageRelease(im->cg);
+            im->cg = CGImageRetain(full->cg);
+            im->w = full->w; im->h = full->h; im->isFull = YES;
+            Viewer *st = ws;
+            if (!st) return;
+            [st->_cache setObject:im forKey:key cost:img_cost(im)];
+            if (st->_cur == im && !st->_thumb) [st layoutContent];
+        });
+    }];
+    op.queuePriority = NSOperationQueuePriorityVeryHigh;
+    [_decQueue addOperation:op];
 }
 
 - (void)ensureAmbient:(Img *)im {
@@ -899,10 +999,12 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
 }
 
 - (void)prefetch:(size_t)i {
-    static const int off[] = { 1, 2, -1, 3, -2 };
+    static const int off[] = { 1, -1 };
     uint64_t gen = _gen;
     BOOL amb = _ambient;
-    for (int k = 0; k < 5 && g_list.count > 1; k++) {
+    CGSize dp = [self displayMaxPx];
+    int maxW = (int)dp.width, maxH = (int)dp.height;
+    for (int k = 0; k < 2 && g_list.count > 1; k++) {
         size_t ni = (size_t)(((int64_t)i + off[k] + (int64_t)g_list.count) % (int64_t)g_list.count);
         NSString *key = @(g_list.paths[ni]);
         if ([_cache objectForKey:key] || [_inflight containsObject:key]) continue;
@@ -914,7 +1016,7 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
                 dispatch_async(dispatch_get_main_queue(), ^{ Viewer *s2 = ws; if (s2) [s2->_inflight removeObject:key]; });
                 return;
             }
-            Img *im = decode_img(key.UTF8String, YES, amb);
+            Img *im = decode_img(key.UTF8String, YES, amb, maxW, maxH);
             if (im) [st->_cache setObject:im forKey:key cost:img_cost(im)];
             dispatch_async(dispatch_get_main_queue(), ^{ Viewer *s2 = ws; if (s2) [s2->_inflight removeObject:key]; });
         }];
@@ -933,8 +1035,10 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
     NSString *key = @(g_list.paths[_idx]);
     Img *hit = [_cache objectForKey:key];
     if (hit) { _cur = hit; [self layoutContent]; [self ensureAmbient:hit]; [self prefetch:_idx]; return; }
+    CGSize dp = [self displayMaxPx];
+    int maxW = (int)dp.width, maxH = (int)dp.height;
     if (!_cur && _gridLayer.hidden) {
-        Img *im = _cur = decode_img(key.UTF8String, NO, NO);
+        Img *im = _cur = decode_img(key.UTF8String, NO, NO, maxW, maxH);
         [self layoutContent];
         if (im) {
             [_cache setObject:im forKey:key cost:img_cost(im)];
@@ -950,6 +1054,7 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
         if (preview) {
             _cur = [Img new]; _cur->cg = CGImageRetain(preview);
             _cur->w = (int)CGImageGetWidth(preview); _cur->h = (int)CGImageGetHeight(preview);
+            _cur->isFull = YES;
         }
         [self layoutContent];
     } else [self updateBar];
@@ -958,7 +1063,7 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
     NSBlockOperation *op = [NSBlockOperation blockOperationWithBlock:^{
         Viewer *st0 = ws;
         if (!st0 || st0->_gen != gen) return;
-        Img *im = decode_img(key.UTF8String, YES, NO);
+        Img *im = decode_img(key.UTF8String, YES, NO, maxW, maxH);
         dispatch_async(dispatch_get_main_queue(), ^{
             Viewer *st = ws;
             if (!st) return;
@@ -1166,7 +1271,7 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10, CELL = THUMB_SZ + T
             CALayer *tile = _tiles[@(_idx)];
             if (tile) {
                 tile.borderWidth = on ? 2 : 0;
-                for (CALayer *sub in tile.sublayers) if ([sub.name isEqualToString:@"mark"]) sub.hidden = !on;
+                tile.sublayers.firstObject.hidden = !on;
             }
             _markBadge.hidden = _thumb || !on;
             if (!_markBadge.hidden) {
@@ -1331,7 +1436,7 @@ int main(int argc, const char *argv[]) {
         if (g_opt.bench && !g_list.count) { fprintf(stderr, "msxiv: --bench requires a path\n"); return 1; }
 
         if (g_opt.bench) {
-            Img *im = decode_img(g_list.paths[0], NO, NO);
+            Img *im = decode_img(g_list.paths[0], NO, NO, 0, 0);
             CALayer *l = [CALayer layer];
             if (im) l.contents = (__bridge id)im->cg;
             double t_ready = now_us() - t0, t_bg0 = now_us();
@@ -1340,6 +1445,18 @@ int main(int argc, const char *argv[]) {
             printf("[msxiv --bench] first_frame_ready=%.2fms (%dx%d) bg_dir_scan=%.2fms (images=%zu start_idx=%zu)\n",
                    t_ready / 1000.0, im ? im->w : 0, im ? im->h : 0, (now_us() - t_bg0) / 1000.0, total, sidx + 1);
             list_free(&g_list); return 0;
+        }
+
+        // Overlap first-frame decode with AppKit/NSWindow initialization (~80-95ms).
+        size_t startIdx = (g_opt.idx > 0 && (size_t)(g_opt.idx - 1) < g_list.count) ? (size_t)(g_opt.idx - 1) : 0;
+        __block Img *earlyImg = nil;
+        dispatch_group_t earlyGroup = nil;
+        if (g_list.count && !g_opt.thumb) {
+            const char *firstPath = g_list.paths[startIdx];
+            earlyGroup = dispatch_group_create();
+            dispatch_group_async(earlyGroup, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+                earlyImg = decode_img(firstPath, YES, NO, 2200, 1520);
+            });
         }
 
         [NSApplication sharedApplication]; [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -1390,7 +1507,11 @@ int main(int argc, const char *argv[]) {
         AppDel *del = [AppDel new]; del.viewer = v; [NSApp setDelegate:del];
         [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillCloseNotification object:win queue:nil usingBlock:^(NSNotification *n){ (void)n; [v quit]; }];
         if (g_list.count) {
-            [v showIndex:(g_opt.idx > 0 && (size_t)(g_opt.idx - 1) < g_list.count) ? (size_t)(g_opt.idx - 1) : 0];
+            if (earlyGroup) {
+                dispatch_group_wait(earlyGroup, DISPATCH_TIME_FOREVER);
+                if (earlyImg) [v seedImage:earlyImg forKey:@(g_list.paths[startIdx])];
+            }
+            [v showIndex:startIdx];
             [win makeKeyAndOrderFront:nil]; [win makeFirstResponder:v]; [NSApp activateIgnoringOtherApps:YES];
             if (g_opt.full) [win toggleFullScreen:nil];
         }

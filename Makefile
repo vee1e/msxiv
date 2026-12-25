@@ -1,5 +1,6 @@
 CC         = clang
-OBJCFLAGS  = -O3 -Wall -Wextra -fobjc-arc
+OBJCFLAGS  = -O3 -flto -fvisibility=hidden -Wall -Wextra -fobjc-arc
+LDFLAGS    = -Wl,-dead_strip
 FRAMEWORKS = -framework Cocoa -framework CoreImage -framework QuartzCore -framework ImageIO -framework CoreGraphics
 PREFIX    ?= $(HOME)/.local
 APPDIR    ?= $(HOME)/Applications/msxiv.app
@@ -7,7 +8,8 @@ APPDIR    ?= $(HOME)/Applications/msxiv.app
 all: msxiv
 
 msxiv: msxiv.m
-	$(CC) $(OBJCFLAGS) msxiv.m $(FRAMEWORKS) -o msxiv
+	$(CC) $(OBJCFLAGS) msxiv.m $(LDFLAGS) $(FRAMEWORKS) -o msxiv
+	strip -x msxiv
 
 app: msxiv Info.plist assets/AppIcon.icns
 	mkdir -p $(APPDIR)/Contents/MacOS $(APPDIR)/Contents/Resources
