@@ -89,8 +89,68 @@ static size_t find_target(const FileList *l, const char *name) {
     return 0;
 }
 
-@interface Img : NSObject { @public CGImageRef cg; int w, h; uint64_t fsize; } @end
-@implementation Img - (void)dealloc { CGImageRelease(cg); } @end
+@interface Img : NSObject { @public CGImageRef cg, bg; int w, h; uint64_t fsize; BOOL hasTrans; } @end
+@implementation Img - (void)dealloc { CGImageRelease(cg); CGImageRelease(bg); } @end
+
+static CGImageRef make_ambient_bg(CGImageRef src, BOOL *hasTrans) {
+    if (hasTrans) *hasTrans = NO;
+    if (!src) return NULL;
+    enum { S = 32, R = 4 };
+    uint8_t buf[S * S * 4], tmp[S * S * 4];
+    memset(buf, 0, sizeof(buf));
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(buf, S, S, 8, S * 4, cs, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    if (!ctx) { CGColorSpaceRelease(cs); return NULL; }
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, S, S), src);
+    BOOL trans = NO;
+    for (int i = 0; i < S * S; i++) {
+        uint8_t a = buf[i * 4 + 3];
+        if (a < 250) { trans = YES; break; }
+    }
+    if (hasTrans) *hasTrans = trans;
+    for (int pass = 0; pass < 3; pass++) {
+        for (int y = 0; y < S; y++) {
+            for (int x = 0; x < S; x++) {
+                int r = 0, g = 0, b = 0, c = 0;
+                for (int k = -R; k <= R; k++) {
+                    int nx = x + k < 0 ? 0 : (x + k >= S ? S - 1 : x + k);
+                    uint8_t *p = buf + (y * S + nx) * 4;
+                    r += p[0]; g += p[1]; b += p[2]; c++;
+                }
+                uint8_t *o = tmp + (y * S + x) * 4;
+                o[0] = (uint8_t)(r / c); o[1] = (uint8_t)(g / c); o[2] = (uint8_t)(b / c); o[3] = 255;
+            }
+        }
+        for (int y = 0; y < S; y++) {
+            for (int x = 0; x < S; x++) {
+                int r = 0, g = 0, b = 0, c = 0;
+                for (int k = -R; k <= R; k++) {
+                    int ny = y + k < 0 ? 0 : (y + k >= S ? S - 1 : y + k);
+                    uint8_t *p = tmp + (ny * S + x) * 4;
+                    r += p[0]; g += p[1]; b += p[2]; c++;
+                }
+                uint8_t *o = buf + (y * S + x) * 4;
+                o[0] = (uint8_t)(r / c); o[1] = (uint8_t)(g / c); o[2] = (uint8_t)(b / c); o[3] = 255;
+            }
+        }
+    }
+    float sat = trans ? 1.55f : 1.35f, gain = trans ? 0.72f : 0.52f;
+    for (int i = 0; i < S * S; i++) {
+        uint8_t *p = buf + i * 4;
+        float r = p[0], g = p[1], b = p[2], lum = 0.299f * r + 0.587f * g + 0.114f * b;
+        r = (lum + (r - lum) * sat) * gain;
+        g = (lum + (g - lum) * sat) * gain;
+        b = (lum + (b - lum) * sat) * gain;
+        p[0] = (uint8_t)(r < 0 ? 0 : (r > 255 ? 255 : r));
+        p[1] = (uint8_t)(g < 0 ? 0 : (g > 255 ? 255 : g));
+        p[2] = (uint8_t)(b < 0 ? 0 : (b > 255 ? 255 : b));
+        p[3] = 255;
+    }
+    CGImageRef out = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx); CGColorSpaceRelease(cs);
+    return out;
+}
 
 static Img *decode_img(const char *path, BOOL eager) {
     struct stat st;
@@ -111,14 +171,15 @@ static const float ZOOMS[] = { 0.125f, 0.25f, 0.5f, 0.75f, 1.f, 1.5f, 2.f, 4.f, 
 static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10;
 
 @interface Viewer : NSView {
-    CALayer *_imgLayer, *_gridLayer;
+    CALayer *_bgLayer, *_imgLayer, *_gridLayer;
+    CAGradientLayer *_haloLayer;
     NSCache *_cache, *_tcache;
     dispatch_queue_t _q;
     Img *_cur;
     size_t _idx;
     int _mode, _rot, _scrollRow;
     float _zoom, _panX, _panY;
-    BOOL _flipH, _flipV, _inv, _aa, _thumb, _bar, _drag;
+    BOOL _flipH, _flipV, _inv, _aa, _thumb, _bar, _ambient, _drag;
     NSPoint _dragPt;
 }
 @property (nonatomic, strong) NSTextField *leftBar, *rightBar;
@@ -134,12 +195,32 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10;
     if (!(self = [super initWithFrame:f])) return nil;
     self.wantsLayer = YES;
     self.layer.backgroundColor = [NSColor clearColor].CGColor;
+    _bgLayer = [CALayer layer];
+    _bgLayer.contentsGravity = kCAGravityResizeAspectFill;
+    _bgLayer.magnificationFilter = kCAFilterLinear;
+    _bgLayer.minificationFilter = kCAFilterLinear;
+    _bgLayer.opacity = 0.78f;
+    _bgLayer.masksToBounds = YES;
+    [self.layer addSublayer:_bgLayer];
+    _haloLayer = [CAGradientLayer layer];
+    _haloLayer.type = kCAGradientLayerRadial;
+    _haloLayer.startPoint = CGPointMake(0.5, 0.5);
+    _haloLayer.endPoint = CGPointMake(1.0, 1.0);
+    _haloLayer.colors = @[
+        (__bridge id)[NSColor colorWithCalibratedWhite:0.04 alpha:0.88].CGColor,
+        (__bridge id)[NSColor colorWithCalibratedWhite:0.04 alpha:0.78].CGColor,
+        (__bridge id)[NSColor colorWithCalibratedWhite:0.04 alpha:0.24].CGColor,
+        (__bridge id)[NSColor colorWithCalibratedWhite:0.04 alpha:0.00].CGColor
+    ];
+    _haloLayer.locations = @[@0.0, @0.58, @0.84, @1.0];
+    _haloLayer.hidden = YES;
+    [self.layer addSublayer:_haloLayer];
     [self.layer addSublayer:(_imgLayer = [CALayer layer])];
     [self.layer addSublayer:(_gridLayer = [CALayer layer])];
     _cache = [NSCache new]; _cache.countLimit = 16;
     _tcache = [NSCache new]; _tcache.countLimit = 512;
     _q = dispatch_queue_create("msxiv.dec", DISPATCH_QUEUE_CONCURRENT);
-    _aa = YES; _zoom = 1.f; _bar = !g_opt.nobar; _thumb = g_opt.thumb != 0;
+    _aa = YES; _ambient = YES; _zoom = 1.f; _bar = !g_opt.nobar; _thumb = g_opt.thumb != 0;
     return self;
 }
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -212,16 +293,31 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10;
 
 - (void)layoutContent {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
+    _bgLayer.frame = self.bounds;
+    _bgLayer.hidden = (_thumb || !_ambient || !_cur);
+    _haloLayer.hidden = YES;
     _imgLayer.hidden = _thumb; _gridLayer.hidden = !_thumb;
     if (_thumb) [self layoutThumbs];
     else if (_cur) {
+        if (_ambient) {
+            if (!_cur->bg) _cur->bg = make_ambient_bg(_cur->cg, &_cur->hasTrans);
+            _bgLayer.contents = (__bridge id)_cur->bg;
+        }
         float bs = (float)(self.window.backingScaleFactor ?: 2.0), z = [self fitZoom];
-        float mx = fmaxf(0, (((_rot & 1) ? _cur->h : _cur->w) * z / bs - (float)self.bounds.size.width) * 0.5f);
-        float my = fmaxf(0, (((_rot & 1) ? _cur->w : _cur->h) * z / bs - (float)self.bounds.size.height) * 0.5f);
+        float dw = ((_rot & 1) ? _cur->h : _cur->w) * z / bs;
+        float dh = ((_rot & 1) ? _cur->w : _cur->h) * z / bs;
+        float mx = fmaxf(0, (dw - (float)self.bounds.size.width) * 0.5f);
+        float my = fmaxf(0, (dh - (float)self.bounds.size.height) * 0.5f);
         _panX = fmaxf(-mx, fminf(mx, _panX)); _panY = fmaxf(-my, fminf(my, _panY));
+        CGPoint pos = CGPointMake(self.bounds.size.width * 0.5 + _panX, self.bounds.size.height * 0.5 + _panY);
+        if (_ambient && _cur->hasTrans) {
+            CGFloat hw = dw * 1.42, hh = dh * 1.42;
+            _haloLayer.frame = CGRectMake(pos.x - hw * 0.5, pos.y - hh * 0.5, hw, hh);
+            _haloLayer.hidden = NO;
+        }
         _imgLayer.contents = (__bridge id)_cur->cg;
         _imgLayer.bounds = CGRectMake(0, 0, _cur->w / bs, _cur->h / bs);
-        _imgLayer.position = CGPointMake(self.bounds.size.width * 0.5 + _panX, self.bounds.size.height * 0.5 + _panY);
+        _imgLayer.position = pos;
         CATransform3D t = CATransform3DScale(CATransform3DIdentity, _flipH ? -z : z, _flipV ? -z : z, 1);
         _imgLayer.transform = _rot ? CATransform3DRotate(t, -_rot * M_PI_2, 0, 0, 1) : t;
         _imgLayer.minificationFilter = _imgLayer.magnificationFilter = _aa ? kCAFilterLinear : kCAFilterNearest;
@@ -235,7 +331,7 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10;
     for (int k = 0; k < 5 && g_list.count > 1; k++) {
         size_t ni = (size_t)(((int64_t)i + off[k] + (int64_t)g_list.count) % (int64_t)g_list.count);
         NSString *key = @(g_list.paths[ni]);
-        if (![_cache objectForKey:key]) dispatch_async(_q, ^{ Img *im = decode_img(key.UTF8String, YES); if (im) [self->_cache setObject:im forKey:key]; });
+        if (![_cache objectForKey:key]) dispatch_async(_q, ^{ Img *im = decode_img(key.UTF8String, YES); if (im) { im->bg = make_ambient_bg(im->cg, &im->hasTrans); [self->_cache setObject:im forKey:key]; } });
     }
 }
 
@@ -250,7 +346,7 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10;
     size_t req = _idx; [self updateBar];
     dispatch_async(_q, ^{
         Img *im = decode_img(key.UTF8String, YES);
-        if (im) [self->_cache setObject:im forKey:key];
+        if (im) { im->bg = make_ambient_bg(im->cg, &im->hasTrans); [self->_cache setObject:im forKey:key]; }
         dispatch_async(dispatch_get_main_queue(), ^{ if (self->_idx == req) { self->_cur = im; [self layoutContent]; [self prefetch:req]; } });
     });
 }
@@ -345,6 +441,7 @@ static const int BAR_H = 24, THUMB_SZ = 140, THUMB_PAD = 10;
         case 'i': _inv = !_inv; if (_inv) self.layerUsesCoreImageFilters = YES; [self layoutContent]; break;
         case 'a': _aa = !_aa; [self layoutContent]; break; case 'm': g_list.marked[_idx] ^= 1; [self layoutContent]; break;
         case 'f': [self.window toggleFullScreen:nil]; break;
+        case 'B': _ambient = !_ambient; [self layoutContent]; break;
         case 'b': { _bar = !_bar; _barBg.hidden = !_bar; NSRect b = self.superview.bounds; self.frame = _bar ? NSMakeRect(0, BAR_H, b.size.width, b.size.height - BAR_H) : b; break; }
     }
 }

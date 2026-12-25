@@ -16,7 +16,7 @@ Preview is slow to navigate folders, lacks Vim keybindings, and doesn't auto-loa
 
 - **Instant non-blocking startup**: Opening a single file decodes and displays it immediately via zero-copy `CALayer.contents = cgImage` (~5.3 ms on 4K JPEG, ~1.5 ms on 50k-file folders) while scanning the parent directory asynchronously in the background.
 - **Kernel-fast directory scanning**: Uses raw `__getdirentries64` (256 KB batches) + branchless SWAR 4-byte extension matching (all 16 formats, case-insensitive, zero heap allocations per entry) directly in-process — no shell wrapper, no `execvp`, no `ARG_MAX` limit.
-- **Native macOS 26 Liquid Glass**: Uses `NSGlassEffectView` with transparent full-size-content window chrome (`effectIsInteractive = NO` for zero pointer-shader overhead), falling back cleanly to `NSVisualEffectView` (`.hudWindow`) on older macOS.
+- **Native macOS 26 Liquid Glass**: Uses `NSGlassEffectView` paired with a live ambient blurred-image backdrop (generated from the current photo, toggleable with `B`). Transparent PNGs automatically get a dark radial reverse halo around the image border so edges stay crisp while the image colors bloom outward toward the glass perimeter.
 - **Zero-stutter browsing**: Speculative GCD background prefetching (`+1, +2, -1, +3, -2`) into `NSCache`, hardware-composited `CATransform3D` pan/zoom/rotate/flip, and async Retina thumbnail grid (`Return`).
 
 ## Quick start
@@ -74,6 +74,7 @@ Measured on Apple M4 Pro (APFS) with `msxiv --bench`:
 | `m` | Mark / unmark current image |
 | `f` | Toggle fullscreen |
 | `b` | Toggle bottom status bar |
+| `B` | Toggle ambient image-tinted glass vs desktop glass |
 | `q` / `Esc` / `Cmd+Q` | Quit (prints marked paths if `-o` was passed) |
 
 Trackpad pinch-to-zoom, two-finger scroll pan, and click-drag pan are also supported natively.
