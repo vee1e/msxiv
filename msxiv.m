@@ -1322,26 +1322,13 @@ int main(int argc, const char *argv[]) {
         inner.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         inner.wantsLayer = YES; inner.layer.backgroundColor = [NSColor clearColor].CGColor;
 
-        // macOS 26+ Liquid Glass (NSGlassEffectView) with NSVisualEffectView fallback
-        Class glassCls = NSClassFromString(@"NSGlassEffectView");
-        if (glassCls) {
-            NSView *g = [[glassCls alloc] initWithFrame:initRect];
-            g.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-            [g setValue:@0 forKey:@"style"];
-            [g setValue:@14.0 forKey:@"cornerRadius"];
-            [g setValue:[NSColor colorWithCalibratedWhite:0.0 alpha:0.20] forKey:@"tintColor"];
-            if ([g respondsToSelector:NSSelectorFromString(@"setEffectIsInteractive:")]) [g setValue:@NO forKey:@"effectIsInteractive"];
-            [g setValue:inner forKey:@"contentView"];
-            win.contentView = g;
-        } else {
-            NSVisualEffectView *ve = [[NSVisualEffectView alloc] initWithFrame:initRect];
-            ve.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-            ve.material = NSVisualEffectMaterialHUDWindow;
-            ve.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-            ve.state = NSVisualEffectStateActive;
-            [ve addSubview:inner];
-            win.contentView = ve;
-        }
+        NSVisualEffectView *ve = [[NSVisualEffectView alloc] initWithFrame:initRect];
+        ve.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        ve.material = NSVisualEffectMaterialHUDWindow;
+        ve.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+        ve.state = NSVisualEffectStateActive;
+        [ve addSubview:inner];
+        win.contentView = ve;
 
         CGFloat bh = g_opt.nobar ? 0 : BAR_H;
         Viewer *v = [[Viewer alloc] initWithFrame:NSMakeRect(0, bh, 1100, 760 - bh)];
