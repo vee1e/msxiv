@@ -10,7 +10,7 @@
 
 ## What it does
 
-macOS Preview takes too long to move through folders, ignores sibling images when you double-click a single file, and has no Vim navigation. `msxiv` brings the `nsxiv` workflow natively to macOS.
+macOS Preview takes too long to move through folders, ignores sibling images when you double-click a single file, and has no Vim navigation. `msxiv` brings the [nsxiv](https://github.com/nsxiv/nsxiv) workflow natively to macOS.
 
 - **Opens right away.** Double-click a photo in Finder or run `msxiv photo.jpg` from the terminal. The image appears immediately while the rest of the folder loads in the background.
 - **Liquid Glass that fits the photo.** The window softly reflects the colors of the image you are viewing. Transparent PNGs keep a clean dark backing behind their borders so edges stay readable, and you can press `B` anytime to switch to desktop glass.
